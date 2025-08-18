@@ -1,3 +1,8 @@
 .env
 main.py
 ws.py
+*.pyc
+*.pyo
+*.pyd
+__pycache__/
+.gitignore

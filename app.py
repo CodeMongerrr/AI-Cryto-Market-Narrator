@@ -1,10 +1,11 @@
 import asyncio
 import os
-from data_stream import BinanceTradeStream
+from data_stream import HyperliquidTradeStream, HyperliquidOrderBookStream
 from analytics import AnalyticsAndDetection, AnomalyEvent
 from narrator import Narrator, Broadcaster, log
 import dotenv
-SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+
+SYMBOLS = ["BTC", "ETH", "SOL"]
 
 async def main():
     # --- Configs ---
@@ -20,7 +21,9 @@ async def main():
     telegram_chat_id = dotenv.get_key(".env", "TELEGRAM_CHAT_ID")
     discord_webhook_url = dotenv.get_key(".env", "DISCORD_WEBHOOK_URL")
 
-    stream = BinanceTradeStream(symbols=SYMBOLS)
+    stream = HyperliquidTradeStream(symbols=SYMBOLS)
+    ob_stream = HyperliquidOrderBookStream(symbols=SYMBOLS)
+
     analytics = AnalyticsAndDetection(
         window_seconds=window_seconds,
         min_samples=min_samples,
@@ -38,16 +41,25 @@ async def main():
         discord_webhook_url=discord_webhook_url,
     )
 
-    async with stream:
-        async for trade in stream.trades():
-            events: list[AnomalyEvent] = analytics.ingest_trade(trade)
-            if not events:
-                continue
-            for ev in events:
-                msg = narrator.to_text(ev)
-                log("ALERT", msg)
-                log("DEBUG", "sending to broadcaster...")
-                await broadcaster.push(msg)
+    async with stream, ob_stream:
+        trade_task = asyncio.create_task(trade_loop(stream, analytics, narrator, broadcaster))
+        ob_task = asyncio.create_task(orderbook_loop(ob_stream))
+        await asyncio.gather(trade_task, ob_task)
+
+async def trade_loop(stream, analytics, narrator, broadcaster):
+    async for trade in stream.trades():
+        log("STREAM", f"{trade['symbol']} {trade['side']} {trade['qty']} @ {trade['price']}")
+        events: list[AnomalyEvent] = analytics.ingest_trade(trade)
+        if not events:
+            continue
+        for ev in events:
+            msg = narrator.to_text(ev)
+            log("ALERT", msg)
+            await broadcaster.push(msg)
+
+async def orderbook_loop(ob_stream):
+    async for ob in ob_stream.books():
+        log("BOOK", f"{ob['symbol']} L2 snapshot {len(ob['bids'])}/{len(ob['asks'])} levels")
 
 if __name__ == "__main__":
     try:
